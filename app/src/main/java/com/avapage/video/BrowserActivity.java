@@ -27,6 +27,8 @@ public class BrowserActivity extends Activity {
     private volatile boolean siteAllowed = false;
     private String currentHost;
     private volatile String activePage;
+    private final android.util.LruCache<String,android.graphics.Bitmap> playerFrames=new android.util.LruCache<>(64);
+    private final android.util.LruCache<String,String> playerPosters=new android.util.LruCache<>(128);
     private String diagnostic="Aguardando reprodução";
     private final HashMap<String,String> pages=new HashMap<>();
     private final HashMap<String,PageInfo> pageInfo=new HashMap<>();
@@ -146,6 +148,7 @@ public class BrowserActivity extends Activity {
         String page=web.getUrl(); if(page==null){if(done!=null)done.run();return;}
         String js="(function(){let a=[],v=document.querySelector('video'),m=k=>document.querySelector('meta[property=\\\"'+k+'\\\"]')?.content||'',t=m('og:title')||document.title,p=v?.poster||m('og:image'),h=v?.videoHeight||0;function add(u){if(typeof u==='string'&&/^https?:/i.test(u))a.push(u)};document.querySelectorAll('video,video source').forEach(e=>{add(e.currentSrc);add(e.src)});try{if(typeof jwplayer==='function'){let x=jwplayer().getPlaylistItem();if(x){t=x.title||t;p=x.image||p;add(x.file);(x.sources||[]).forEach(s=>add(s.file))}}}catch(e){};try{if(p)p=new URL(p,location.href).href}catch(e){};return JSON.stringify({title:t,poster:p,height:h,urls:a})})()";
         web.evaluateJavascript("(function(){if(!window.__jnaDiag){let seen=new WeakSet(),n=0;window.__jnaDiag={count:()=>n};document.addEventListener(\"playing\",e=>{if(e.target.tagName===\"VIDEO\"&&!seen.has(e.target)){seen.add(e.target);n++}},true)}let v=[...document.querySelectorAll(\"video\")];return JSON.stringify({players:v.length,played:window.__jnaDiag.count(),active:v.filter(x=>!x.paused).length,posters:v.filter(x=>!!x.poster).length,dimensions:v.filter(x=>x.videoHeight>0).length})})()",r->{try{org.json.JSONObject d=new org.json.JSONObject((String)new org.json.JSONTokener(r).nextValue());diagnostic="Players: "+d.optInt("players")+"\nReproduzidos: "+d.optInt("played")+"\nAtivos: "+d.optInt("active")+"\nCom thumbnail: "+d.optInt("posters")+"\nCom resolução: "+d.optInt("dimensions");}catch(Exception ignored){}});
+        web.evaluateJavascript("(function(){let out=[];for(let v of document.querySelectorAll('video')){let urls=[v.currentSrc,v.src,...Array.from(v.querySelectorAll('source'),s=>s.src)].filter(u=>/^https?:/i.test(u));if(!urls.length)continue;let frame='';if(v.readyState>=2&&v.videoWidth&&v.currentTime>0){try{let c=document.createElement('canvas');c.width=320;c.height=Math.max(1,Math.round(320*v.videoHeight/v.videoWidth));c.getContext('2d').drawImage(v,0,0,c.width,c.height);frame=c.toDataURL('image/jpeg',0.75).split(',')[1]||''}catch(e){}}out.push({urls,frame,poster:v.poster||''})}return JSON.stringify(out)})()",r->{try{org.json.JSONArray a=new org.json.JSONArray((String)new org.json.JSONTokener(r).nextValue());for(int i=0;i<a.length();i++){org.json.JSONObject o=a.getJSONObject(i);String frame=o.optString("frame"),poster=o.optString("poster");android.graphics.Bitmap b=null;if(!frame.isEmpty()&&frame.length()<1000000){byte[] bytes=android.util.Base64.decode(frame,android.util.Base64.DEFAULT);b=android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length);}org.json.JSONArray urls=o.getJSONArray("urls");for(int j=0;j<urls.length();j++){String u=urls.getString(j);if(b!=null)playerFrames.put(canonical(u),b);if(poster.startsWith("https://")||poster.startsWith("http://"))playerPosters.put(canonical(u),poster);}}}catch(Exception ignored){}});
         web.evaluateJavascript(js,result->{
             try{Object raw=new org.json.JSONTokener(result).nextValue();if(raw instanceof String){org.json.JSONObject o=new org.json.JSONObject((String)raw);PageInfo pi=new PageInfo();pi.title=o.optString("title");pi.poster=o.optString("poster");pi.height=o.optInt("height");synchronized(links){pageInfo.put(page,pi);}org.json.JSONArray a=o.optJSONArray("urls");if(a!=null)for(int i=0;i<a.length();i++)addCandidate(Uri.parse(a.optString(i)),page);}}catch(Exception ignored){}
             if(done!=null)done.run();
@@ -196,11 +199,12 @@ public class BrowserActivity extends Activity {
         String page;PageInfo pi;synchronized(links){page=pages.get(original);pi=pageInfo.get(page);}
         c.key=canonical(original);
         if(c.height==0){java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?i)(?<![0-9])(2160|1440|1080|720|480|360)p?(?![0-9])").matcher(original);if(m.find())c.height=Integer.parseInt(m.group(1));}
-        if(pi==null)return;
-        if(pi.title!=null&&!pi.title.isEmpty())c.title=pi.title;
-        if(pi.poster!=null&&(pi.poster.startsWith("https://")||pi.poster.startsWith("http://"))){
+        android.graphics.Bitmap frame=playerFrames.get(c.key);if(frame!=null){c.thumb=frame;return;}
+        String poster=playerPosters.get(c.key);
+        if(c.thumb!=null)return;
+        if(poster!=null){
             java.net.HttpURLConnection conn=null;
-            try{conn=(java.net.HttpURLConnection)new java.net.URL(pi.poster).openConnection();conn.setConnectTimeout(3500);conn.setReadTimeout(3500);conn.setRequestProperty("User-Agent",agent);if(page!=null)conn.setRequestProperty("Referer",page);String cookie=CookieManager.getInstance().getCookie(pi.poster);if(cookie!=null)conn.setRequestProperty("Cookie",cookie);try(java.io.InputStream in=conn.getInputStream()){android.graphics.BitmapFactory.Options opts=new android.graphics.BitmapFactory.Options();opts.inSampleSize=2;android.graphics.Bitmap b=android.graphics.BitmapFactory.decodeStream(in,null,opts);if(b!=null)c.thumb=b;}}catch(Exception ignored){}finally{if(conn!=null)conn.disconnect();}
+            try{conn=(java.net.HttpURLConnection)new java.net.URL(poster).openConnection();conn.setConnectTimeout(3500);conn.setReadTimeout(3500);conn.setRequestProperty("User-Agent",agent);if(page!=null)conn.setRequestProperty("Referer",page);String cookie=CookieManager.getInstance().getCookie(poster);if(cookie!=null)conn.setRequestProperty("Cookie",cookie);try(java.io.InputStream in=conn.getInputStream()){android.graphics.BitmapFactory.Options opts=new android.graphics.BitmapFactory.Options();opts.inSampleSize=2;android.graphics.Bitmap b=android.graphics.BitmapFactory.decodeStream(in,null,opts);if(b!=null)c.thumb=b;}}catch(Exception ignored){}finally{if(conn!=null)conn.disconnect();}
         }
     }
     private String canonical(String url){
