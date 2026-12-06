@@ -27,6 +27,7 @@ public class BrowserActivity extends Activity {
     private volatile boolean siteAllowed = false;
     private String currentHost;
     private volatile String activePage;
+    private String diagnostic="Aguardando reprodução";
     private final HashMap<String,String> pages=new HashMap<>();
     private final HashMap<String,PageInfo> pageInfo=new HashMap<>();
     private static class PageInfo { String title,poster; int height; }
@@ -78,7 +79,7 @@ public class BrowserActivity extends Activity {
         });
         TextView hint=new TextView(this); hint.setTextColor(Color.LTGRAY); hint.setPadding(16,8,16,8); hint.setText(getString(R.string.ui_062)); root.addView(hint);
         web=new WebView(this); root.addView(web,new LinearLayout.LayoutParams(-1,0,1));
-        media=new Button(this); media.setText(getString(R.string.ui_063)); root.addView(media); setContentView(root);
+        media=new Button(this); media.setText(getString(R.string.ui_063)); root.addView(media); Button diag=new Button(this);diag.setText("Diagnóstico dos players");root.addView(diag);diag.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Diagnóstico local").setMessage(diagnostic).setPositiveButton("OK",null).show()); setContentView(root);
         web.getSettings().setJavaScriptEnabled(true); web.getSettings().setDomStorageEnabled(true);
         web.getSettings().setSupportMultipleWindows(adBlock); web.getSettings().setJavaScriptCanOpenWindowsAutomatically(!adBlock);
         web.getSettings().setAllowFileAccess(false); web.getSettings().setAllowContentAccess(false);
@@ -144,6 +145,7 @@ public class BrowserActivity extends Activity {
     private void collectPage(Runnable done){
         String page=web.getUrl(); if(page==null){if(done!=null)done.run();return;}
         String js="(function(){let a=[],v=document.querySelector('video'),m=k=>document.querySelector('meta[property=\\\"'+k+'\\\"]')?.content||'',t=m('og:title')||document.title,p=v?.poster||m('og:image'),h=v?.videoHeight||0;function add(u){if(typeof u==='string'&&/^https?:/i.test(u))a.push(u)};document.querySelectorAll('video,video source').forEach(e=>{add(e.currentSrc);add(e.src)});try{if(typeof jwplayer==='function'){let x=jwplayer().getPlaylistItem();if(x){t=x.title||t;p=x.image||p;add(x.file);(x.sources||[]).forEach(s=>add(s.file))}}}catch(e){};try{if(p)p=new URL(p,location.href).href}catch(e){};return JSON.stringify({title:t,poster:p,height:h,urls:a})})()";
+        web.evaluateJavascript("(function(){if(!window.__jnaDiag){let seen=new WeakSet(),n=0;window.__jnaDiag={count:()=>n};document.addEventListener(\"playing\",e=>{if(e.target.tagName===\"VIDEO\"&&!seen.has(e.target)){seen.add(e.target);n++}},true)}let v=[...document.querySelectorAll(\"video\")];return JSON.stringify({players:v.length,played:window.__jnaDiag.count(),active:v.filter(x=>!x.paused).length,posters:v.filter(x=>!!x.poster).length,dimensions:v.filter(x=>x.videoHeight>0).length})})()",r->{try{org.json.JSONObject d=new org.json.JSONObject((String)new org.json.JSONTokener(r).nextValue());diagnostic="Players: "+d.optInt("players")+"\nReproduzidos: "+d.optInt("played")+"\nAtivos: "+d.optInt("active")+"\nCom thumbnail: "+d.optInt("posters")+"\nCom resolução: "+d.optInt("dimensions");}catch(Exception ignored){}});
         web.evaluateJavascript(js,result->{
             try{Object raw=new org.json.JSONTokener(result).nextValue();if(raw instanceof String){org.json.JSONObject o=new org.json.JSONObject((String)raw);PageInfo pi=new PageInfo();pi.title=o.optString("title");pi.poster=o.optString("poster");pi.height=o.optInt("height");synchronized(links){pageInfo.put(page,pi);}org.json.JSONArray a=o.optJSONArray("urls");if(a!=null)for(int i=0;i<a.length();i++)addCandidate(Uri.parse(a.optString(i)),page);}}catch(Exception ignored){}
             if(done!=null)done.run();
@@ -192,7 +194,7 @@ public class BrowserActivity extends Activity {
     }
     private void decorate(Clip c,String original,String agent){
         String page;PageInfo pi;synchronized(links){page=pages.get(original);pi=pageInfo.get(page);}
-        if(page!=null)c.key=page;
+        c.key=canonical(original);
         if(c.height==0){java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?i)(?<![0-9])(2160|1440|1080|720|480|360)p?(?![0-9])").matcher(original);if(m.find())c.height=Integer.parseInt(m.group(1));}
         if(pi==null)return;
         if(pi.title!=null&&!pi.title.isEmpty())c.title=pi.title;
