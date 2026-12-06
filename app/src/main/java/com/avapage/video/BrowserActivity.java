@@ -182,12 +182,12 @@ public class BrowserActivity extends Activity {
                 }
                 Clip c=probeClip(url,ref,headers,0);if(c!=null)putBest(found,c);
             }
-            runOnUiThread(()->{if(isFinishing()||isDestroyed())return;boolean visible=progress.isShowing();progress.dismiss();if(visible)renderClips(new ArrayList<>(found.values()),agent);});
+            runOnUiThread(()->{if(isFinishing()||isDestroyed())return;boolean visible=progress.isShowing();progress.dismiss();if(visible){ArrayList<Clip> sorted=new ArrayList<>(found.values());sorted.sort((a,b)->Integer.compare(b.height,a.height));renderClips(sorted,agent);}});
         });
     }
     private String canonical(String url){
         Uri u=Uri.parse(url);String path=u.getEncodedPath();
-        return u.getScheme()+"://"+u.getAuthority()+(path==null?"":path.replaceAll("(?i)(?<![0-9])(?:720|1080)p?(?![0-9])","QUALITY"));
+        return u.getScheme()+"://"+u.getAuthority()+(path==null?"":path.replaceAll("(?i)(?<![0-9])(?:720|1080)p?(?![0-9])","QUALITY"))+(u.getEncodedQuery()==null?"":"?"+u.getEncodedQuery());
     }
     private void putBest(java.util.Map<String,Clip> found,Clip c){
         Clip old=found.get(c.key);if(old==null||c.height>old.height)found.put(c.key,c);
@@ -198,12 +198,12 @@ public class BrowserActivity extends Activity {
         try{
             mm.setDataSource(url,headers);
             String h=mm.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
-            if(h!=null)c.height=Integer.parseInt(h);
-            if(c.height!=720&&c.height!=1080)return null;
+            if(h!=null && knownHeight==0)c.height=Integer.parseInt(h);
+            
             c.title=mm.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE);
             c.thumb=mm.getScaledFrameAtTime(1000000,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,240,135);
         }catch(Exception ignored){}finally{try{mm.release();}catch(Exception ignored){}}
-        return c.height==720||c.height==1080?c:null;
+        return c;
     }
     private void renderClips(ArrayList<Clip> results,String agent){
         if(results.isEmpty()){Toast.makeText(this,"Nenhum vídeo 720p ou 1080p confirmado",Toast.LENGTH_LONG).show();return;}
@@ -219,11 +219,11 @@ public class BrowserActivity extends Activity {
             ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.CENTER_CROP);if(c.thumb!=null)image.setImageBitmap(c.thumb);else image.setImageResource(android.R.drawable.ic_media_play);row.addView(image,new LinearLayout.LayoutParams(dp(112),dp(72)));
             LinearLayout info=new LinearLayout(this);info.setOrientation(LinearLayout.VERTICAL);info.setPadding(dp(10),0,0,0);row.addView(info,new LinearLayout.LayoutParams(0,-2,1));
             TextView title=new TextView(this);title.setText(c.title==null||c.title.isEmpty()?"Vídeo "+(n+1):c.title);title.setTextColor(Color.WHITE);title.setTextSize(16);title.setMaxLines(2);info.addView(title);
-            TextView quality=new TextView(this);quality.setText(c.height+"p • "+(c.height==1080?"Full HD":"HD"));quality.setTextColor(Color.rgb(100,220,160));info.addView(quality);
+            TextView quality=new TextView(this);quality.setText(c.height>0?c.height+"p"+(c.height>=1080?" • Full HD":c.height>=720?" • HD":""):"Resolução não identificada");quality.setTextColor(Color.rgb(100,220,160));info.addView(quality);
             CheckBox check=new CheckBox(this);check.setChecked(true);row.addView(check);checks.add(check);row.setOnClickListener(v->check.setChecked(!check.isChecked()));
         }
         all.setOnClickListener(v->{for(CheckBox c:checks)c.setChecked(all.isChecked());});
-        new AlertDialog.Builder(this).setTitle("Vídeos HD • "+results.size()).setView(root).setPositiveButton("Baixar selecionados",(d,w)->{
+        new AlertDialog.Builder(this).setTitle("Vídeos capturados • "+results.size()).setView(root).setPositiveButton("Baixar selecionados",(d,w)->{
             ArrayList<String> urls=new ArrayList<>(),refs=new ArrayList<>();
             for(int n=0;n<results.size();n++)if(checks.get(n).isChecked()){urls.add(results.get(n).url);refs.add(results.get(n).ref);}
             if(urls.isEmpty())return;
