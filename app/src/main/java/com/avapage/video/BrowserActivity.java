@@ -26,6 +26,12 @@ public class BrowserActivity extends Activity {
     private volatile boolean adBlock = true;
     private volatile boolean siteAllowed = false;
     private String currentHost;
+    private volatile String activePage;
+    private final HashMap<String,String> pages=new HashMap<>();
+    private final HashMap<String,PageInfo> pageInfo=new HashMap<>();
+    private static class PageInfo { String title,poster; int height; }
+    private final android.os.Handler timer=new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable refresh=new Runnable(){public void run(){if(!isFinishing()&&!isDestroyed()){collectPage(null);timer.postDelayed(this,1500);}}};
     private final java.util.concurrent.ExecutorService probes=java.util.concurrent.Executors.newSingleThreadExecutor();
     private final java.util.LinkedHashMap<String,Clip> clips=new java.util.LinkedHashMap<>();
     private static class Clip { String url,ref,key,title; int height; android.graphics.Bitmap thumb; }
@@ -79,7 +85,7 @@ public class BrowserActivity extends Activity {
         web.setWebChromeClient(new WebChromeClient());
         web.setWebViewClient(new WebViewClient() {
             @Override public void onPageStarted(WebView view,String url,android.graphics.Bitmap icon) {
-                address.setText(url); String host=Uri.parse(url).getHost();
+                activePage=url; address.setText(url); String host=Uri.parse(url).getHost();
                 currentHost=host==null?null:host.toLowerCase(Locale.ROOT);
                 siteAllowed=currentHost!=null && getSharedPreferences("browser",MODE_PRIVATE).getBoolean("allow_site:"+currentHost,false);
                 updateBrowserProtection();
@@ -100,6 +106,7 @@ public class BrowserActivity extends Activity {
         });
         go.setOnClickListener(v -> open(address.getText().toString().trim()));
         media.setOnClickListener(v -> scanPage());
+        timer.post(refresh);
         String initial=getIntent().getStringExtra("url"); if(initial!=null) open(initial);
     }
     private void updateBrowserProtection() {
@@ -130,18 +137,16 @@ public class BrowserActivity extends Activity {
     }
     private void addCandidate(Uri uri, String referer) {
         if(uri==null || uri.getScheme()==null || !(uri.getScheme().equalsIgnoreCase("https") || uri.getScheme().equalsIgnoreCase("http"))) return;
-        int count; synchronized(links) { links.add(uri.toString()); if(referer!=null && !referer.isEmpty()) referers.put(uri.toString(),referer); count=links.size(); }
+        int count; synchronized(links) { links.add(uri.toString()); if(activePage!=null)pages.putIfAbsent(uri.toString(),activePage); if(referer!=null && !referer.isEmpty()) referers.put(uri.toString(),referer); count=links.size(); }
         runOnUiThread(() -> media.setText(getString(R.string.ui_064)+count));
     }
-    private void scanPage() {
-        String js="(function(){let a=[];function add(u){if(typeof u==='string'&&/^https?:/i.test(u))a.push(u)};"
-            +"document.querySelectorAll('video,video source').forEach(e=>{add(e.currentSrc);add(e.src)});"
-            +"try{if(typeof window.jwplayer==='function'){let p=window.jwplayer().getPlaylistItem();if(p){add(p.file);(p.sources||[]).forEach(s=>add(s.file))}}}catch(e){};"
-            +"return JSON.stringify([...new Set(a)]);})()";
-        web.evaluateJavascript(js, result -> {
-            try { Object raw=new org.json.JSONTokener(result).nextValue(); if(raw instanceof String) { org.json.JSONArray a=new org.json.JSONArray((String)raw); for(int i=0;i<a.length();i++) addCandidate(Uri.parse(a.optString(i)),web.getUrl()); } }
-            catch(Exception ignored) { }
-            showMedia();
+    private void scanPage(){collectPage(this::showMedia);}
+    private void collectPage(Runnable done){
+        String page=web.getUrl(); if(page==null){if(done!=null)done.run();return;}
+        String js="(function(){let a=[],v=document.querySelector('video'),m=k=>document.querySelector('meta[property=\\\"'+k+'\\\"]')?.content||'',t=m('og:title')||document.title,p=v?.poster||m('og:image'),h=v?.videoHeight||0;function add(u){if(typeof u==='string'&&/^https?:/i.test(u))a.push(u)};document.querySelectorAll('video,video source').forEach(e=>{add(e.currentSrc);add(e.src)});try{if(typeof jwplayer==='function'){let x=jwplayer().getPlaylistItem();if(x){t=x.title||t;p=x.image||p;add(x.file);(x.sources||[]).forEach(s=>add(s.file))}}}catch(e){};try{if(p)p=new URL(p,location.href).href}catch(e){};return JSON.stringify({title:t,poster:p,height:h,urls:a})})()";
+        web.evaluateJavascript(js,result->{
+            try{Object raw=new org.json.JSONTokener(result).nextValue();if(raw instanceof String){org.json.JSONObject o=new org.json.JSONObject((String)raw);PageInfo pi=new PageInfo();pi.title=o.optString("title");pi.poster=o.optString("poster");pi.height=o.optInt("height");synchronized(links){pageInfo.put(page,pi);}org.json.JSONArray a=o.optJSONArray("urls");if(a!=null)for(int i=0;i<a.length();i++)addCandidate(Uri.parse(a.optString(i)),page);}}catch(Exception ignored){}
+            if(done!=null)done.run();
         });
     }
     private void showMedia() {
@@ -176,21 +181,32 @@ public class BrowserActivity extends Activity {
                                     height=0;
                                 }
                             }
-                            if(best!=null){Clip c=probeClip(best,ref,headers,bestHeight);if(c!=null){c.key=canonical(url);putBest(found,c);}continue;}
+                            if(best!=null){Clip c=probeClip(best,ref,headers,bestHeight);if(c!=null){decorate(c,url,agent);putBest(found,c);}continue;}
                         }finally{conn.disconnect();}
                     }catch(Exception ignored){}
                 }
-                Clip c=probeClip(url,ref,headers,0);if(c!=null)putBest(found,c);
+                Clip c=probeClip(url,ref,headers,0);if(c!=null){decorate(c,url,agent);putBest(found,c);}
             }
             runOnUiThread(()->{if(isFinishing()||isDestroyed())return;boolean visible=progress.isShowing();progress.dismiss();if(visible){ArrayList<Clip> sorted=new ArrayList<>(found.values());sorted.sort((a,b)->Integer.compare(b.height,a.height));renderClips(sorted,agent);}});
         });
+    }
+    private void decorate(Clip c,String original,String agent){
+        String page;PageInfo pi;synchronized(links){page=pages.get(original);pi=pageInfo.get(page);}
+        if(page!=null)c.key=page;
+        if(c.height==0){java.util.regex.Matcher m=java.util.regex.Pattern.compile("(?i)(?<![0-9])(2160|1440|1080|720|480|360)p?(?![0-9])").matcher(original);if(m.find())c.height=Integer.parseInt(m.group(1));}
+        if(pi==null)return;
+        if(pi.title!=null&&!pi.title.isEmpty())c.title=pi.title;
+        if(pi.poster!=null&&(pi.poster.startsWith("https://")||pi.poster.startsWith("http://"))){
+            java.net.HttpURLConnection conn=null;
+            try{conn=(java.net.HttpURLConnection)new java.net.URL(pi.poster).openConnection();conn.setConnectTimeout(3500);conn.setReadTimeout(3500);conn.setRequestProperty("User-Agent",agent);if(page!=null)conn.setRequestProperty("Referer",page);String cookie=CookieManager.getInstance().getCookie(pi.poster);if(cookie!=null)conn.setRequestProperty("Cookie",cookie);try(java.io.InputStream in=conn.getInputStream()){android.graphics.BitmapFactory.Options opts=new android.graphics.BitmapFactory.Options();opts.inSampleSize=2;android.graphics.Bitmap b=android.graphics.BitmapFactory.decodeStream(in,null,opts);if(b!=null)c.thumb=b;}}catch(Exception ignored){}finally{if(conn!=null)conn.disconnect();}
+        }
     }
     private String canonical(String url){
         Uri u=Uri.parse(url);String path=u.getEncodedPath();
         return u.getScheme()+"://"+u.getAuthority()+(path==null?"":path.replaceAll("(?i)(?<![0-9])(?:720|1080)p?(?![0-9])","QUALITY"))+(u.getEncodedQuery()==null?"":"?"+u.getEncodedQuery());
     }
     private void putBest(java.util.Map<String,Clip> found,Clip c){
-        Clip old=found.get(c.key);if(old==null||c.height>old.height)found.put(c.key,c);
+        Clip old=found.get(c.key);if(old==null||c.height>old.height){if(old!=null&&c.thumb==null)c.thumb=old.thumb;found.put(c.key,c);}else if(old.thumb==null)old.thumb=c.thumb;
     }
     private Clip probeClip(String url,String ref,java.util.Map<String,String> headers,int knownHeight){
         android.media.MediaMetadataRetriever mm=new android.media.MediaMetadataRetriever();
@@ -216,7 +232,7 @@ public class BrowserActivity extends Activity {
             Clip c=results.get(n);LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.CENTER_VERTICAL);row.setPadding(dp(10),dp(10),dp(10),dp(10));
             android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();bg.setColor(Color.rgb(32,39,54));bg.setCornerRadius(dp(12));row.setBackground(bg);
             LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,-2);rp.bottomMargin=dp(8);list.addView(row,rp);
-            ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.CENTER_CROP);if(c.thumb!=null)image.setImageBitmap(c.thumb);else image.setImageResource(android.R.drawable.ic_media_play);row.addView(image,new LinearLayout.LayoutParams(dp(112),dp(72)));
+            ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.CENTER_CROP);if(c.thumb!=null)image.setImageBitmap(c.thumb);else image.setImageResource(android.R.drawable.ic_media_play);row.addView(image,new LinearLayout.LayoutParams(dp(140),dp(90)));
             LinearLayout info=new LinearLayout(this);info.setOrientation(LinearLayout.VERTICAL);info.setPadding(dp(10),0,0,0);row.addView(info,new LinearLayout.LayoutParams(0,-2,1));
             TextView title=new TextView(this);title.setText(c.title==null||c.title.isEmpty()?"Vídeo "+(n+1):c.title);title.setTextColor(Color.WHITE);title.setTextSize(16);title.setMaxLines(2);info.addView(title);
             TextView quality=new TextView(this);quality.setText(c.height>0?c.height+"p"+(c.height>=1080?" • Full HD":c.height>=720?" • HD":""):"Resolução não identificada");quality.setTextColor(Color.rgb(100,220,160));info.addView(quality);
@@ -231,5 +247,5 @@ public class BrowserActivity extends Activity {
         }).setNegativeButton("Cancelar",null).show();
     }
     @Override public void onBackPressed() { if(web.canGoBack()) web.goBack(); else super.onBackPressed(); }
-    @Override protected void onDestroy() { probes.shutdownNow(); web.destroy(); super.onDestroy(); }
+    @Override protected void onDestroy() { timer.removeCallbacks(refresh); probes.shutdownNow(); web.destroy(); super.onDestroy(); }
 }
